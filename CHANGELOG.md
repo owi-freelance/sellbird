@@ -7,6 +7,16 @@ minor versions can still change behaviour.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A slow cycle no longer holds sending when replies were read.** Reply
+  reading runs beside profiling and prospecting, under one 10-minute bound.
+  When a slow agent overran it, the results of every agent were dropped,
+  including a reply check that had finished minutes earlier, so sending was
+  held with "Sellbird couldn't read your inbox" while the inbox was fine.
+  Agents that finish in time now keep their results; only the ones still
+  running are cancelled, and an unfinished reply check still holds sending.
+
 ## [0.5.0] - 2026-11-24
 
 **Your sales team, inside your agent.** Sellbird now lives where you already

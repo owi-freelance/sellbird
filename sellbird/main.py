@@ -210,30 +210,43 @@ async def _run_agents(tasks: list) -> dict:
     and the whole batch is bounded so one HUNG agent (no exception, just
     never returns) can't either. A task's outcome is what it returned, or
     the exception it raised; a task cut off by the bound has no outcome.
+    Tasks that finished before the bound keep theirs: a reply check done in
+    seconds still counts when profiling overruns the cycle, so a slow
+    neighbour never holds sending as if replies went unread.
     """
     if not tasks:
         return {}
     if len(tasks) > 1:
         logger.info(f"Running {len(tasks)} agents in parallel: {[t[0] for t in tasks]}")
+    running = [(name, asyncio.ensure_future(coro)) for name, coro in tasks]
     try:
-        results = await asyncio.wait_for(
-            asyncio.gather(*[t[1] for t in tasks], return_exceptions=True),
-            timeout=CYCLE_TIMEOUT_SECONDS,
-        )
-    except asyncio.TimeoutError:
+        _, pending = await asyncio.wait([t for _, t in running],
+                                        timeout=CYCLE_TIMEOUT_SECONDS)
+    except asyncio.CancelledError:
+        for _, t in running:
+            t.cancel()
+        raise
+    if pending:
         logger.error(
             f"Cycle timed out after {CYCLE_TIMEOUT_SECONDS}s with "
-            f"{[t[0] for t in tasks]} still running — cancelled, "
-            "moving on to the next heartbeat instead of hanging forever."
+            f"{[name for name, t in running if t in pending]} still running — "
+            "cancelled, moving on to the next heartbeat instead of hanging forever."
         )
-        results = []
+        for t in pending:
+            t.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
     outcomes = {}
-    for (name, _), result in zip(tasks, results):
-        if isinstance(result, asyncio.CancelledError):
-            raise result
-        if isinstance(result, Exception):
-            logger.error(f"Agent {name} failed: {result}", exc_info=result)
-        outcomes[name] = result
+    for name, t in running:
+        if t in pending:
+            continue
+        if t.cancelled():
+            raise asyncio.CancelledError()
+        error = t.exception()
+        if error is not None:
+            logger.error(f"Agent {name} failed: {error}", exc_info=error)
+            outcomes[name] = error
+        else:
+            outcomes[name] = t.result()
     return outcomes
 
 
